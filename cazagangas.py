@@ -6,112 +6,133 @@ import os
 from dotenv import load_dotenv
 from playwright.sync_api import sync_playwright
 
-print("--- DEBUG: Bot CazaGangas CZK ---")
-
-# --- CONFIGURACIÓN ---
+# Load credentials from .env file
 load_dotenv()
+
+print("--- DEBUG: AliExpress Price Tracker Started ---")
+
+# --- CONFIGURATION ---
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
-PRODUCTO_A_BUSCAR = "Lenovo Y700 Snapdragon"
+PRODUCT_TO_SEARCH = "Lenovo Y700 Snapdragon"
 
-# 🛒 CONFIGURACIÓN DE FILTROS
-PRECIO_MINIMO_REAL = 4000  # CZK
-INTERVALO_REVISION = 3600  # 1 hora
-FILTRAR_WELCOME_DEAL = False  # <--- CAMBIA A True si quieres ignorarlos, False para verlos
+# FILTER SETTINGS
+MIN_REAL_PRICE = 4000      # CZK (Ignores cases/cables)
+CHECK_INTERVAL = 3600      # 1 hour (in seconds)
+FILTER_WELCOME_DEALS = False  # Set to True if you want to ignore new-user prices
 
-def enviar_telegram(mensaje):
+def send_telegram_msg(message):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
     try:
-        requests.post(url, json={"chat_id": CHAT_ID, "text": mensaje}, timeout=10)
-        print("--- Telegram: Notificación enviada ---")
-    except:
-        print("--- Telegram: Error al enviar ---")
+        response = requests.post(url, json={"chat_id": CHAT_ID, "text": message}, timeout=10)
+        if response.json().get("ok"):
+            print("--- Telegram: Notification sent! ---")
+        else:
+            print(f"--- Telegram Error: {response.json().get('description')} ---")
+    except Exception as e:
+        print(f"--- Telegram Connection Error: {e} ---")
 
-def buscar_en_aliexpress():
-    print(f"\n🔍 Buscando {PRODUCTO_A_BUSCAR}...")
+def search_aliexpress():
+    print(f"\n🔍 Searching for: {PRODUCT_TO_SEARCH}...")
     try:
         with sync_playwright() as p:
+            # Persistent context keeps your session (Cookies/Login)
             context = p.chromium.launch_persistent_context(
                 './user_data',
-                headless=True, # Ponlo en False si necesitas entrar a mano otra vez
+                headless=True, # Set to False if you need to solve a Captcha manually
                 user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
             )
+            
             page = context.pages[0]
+            
+            # Anti-bot hack: Hide the 'webdriver' flag
             page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
 
-            url = f"https://www.aliexpress.com/wholesale?SearchText={PRODUCTO_A_BUSCAR.replace(' ', '+')}&gl=CZ&cur=CZK"
+            # URL forcing Czech Region and CZK Currency
+            url = f"https://www.aliexpress.com/wholesale?SearchText={PRODUCT_TO_SEARCH.replace(' ', '+')}&gl=CZ&cur=CZK"
             page.goto(url)
             
-            time.sleep(8) 
+            print("Page loaded. Waiting for results...")
+            time.sleep(random.uniform(8, 12)) 
+
+            # Simulating human scroll
+            page.mouse.wheel(0, random.randint(500, 1000))
+            time.sleep(2)
 
             items = page.query_selector_all('div[class*="list--item"], a[href*="/item/"]')
             
-            mejor_p = float('inf')
-            mejor_l = ""
-            cupon_encontrado = "No detectado"
+            best_price = float('inf')
+            best_link = ""
+            coupon_text = "No coupons detected"
 
-            keywords = PRODUCTO_A_BUSCAR.lower().split()
+            keywords = PRODUCT_TO_SEARCH.lower().split()
 
             for item in items[:15]:
                 try:
-                    texto_completo = item.inner_text()
-                    texto_lower = texto_completo.lower()
+                    raw_text = item.inner_text()
+                    text_lower = raw_text.lower()
 
-                    # --- LÓGICA DEL INTERRUPTOR ---
-                    es_welcome = "welcome deal" in texto_lower or "new shopper" in texto_lower
-                    if FILTRAR_WELCOME_DEAL and es_welcome:
-                        print("Ignorando Welcome Deal por configuración.")
+                    # 1. WELCOME DEAL FILTER
+                    is_welcome = "welcome deal" in text_lower or "new shopper" in text_lower
+                    if FILTER_WELCOME_DEALS and is_welcome:
                         continue
                     
-                    # Filtro de nombre
-                    if not all(word in texto_lower for word in keywords):
+                    # 2. STRICT NAME FILTER
+                    if not all(word in text_lower for word in keywords):
                         continue
                     
                     link = item.get_attribute('href')
                     if not link or "item/" not in link: continue
                     if not link.startswith('http'): link = 'https:' + link
 
-                    # Extracción de precio
-                    match = re.search(r'CZK\s?([\d,.]+)', texto_completo)
-                    if match:
-                        precio_raw = match.group(1)
-                        p_limpio = float(precio_raw.replace(',', ''))
+                    # 3. PRICE EXTRACTION (CZK)
+                    price_match = re.search(r'CZK\s?([\d,.]+)', raw_text)
+                    if price_match:
+                        raw_val = price_match.group(1)
+                        clean_price = float(raw_val.replace(',', ''))
                         
-                        if PRECIO_MINIMO_REAL < p_limpio < mejor_p:
-                            mejor_p = p_limpio
-                            mejor_l = link
+                        if MIN_REAL_PRICE < clean_price < best_price:
+                            best_price = clean_price
+                            best_link = link
                             
-                            # Buscar cupones en el texto
-                            match_cupon = re.search(r'CZK\s?[\d,.]+\s?off\s?on\s?CZK\s?[\d,.]+', texto_completo)
-                            if match_cupon:
-                                cupon_encontrado = match_cupon.group(0)
+                            # 4. COUPON DETECTION
+                            coupon_match = re.search(r'CZK\s?[\d,.]+\s?off\s?on\s?CZK\s?[\d,.]+', raw_text)
+                            if coupon_match:
+                                coupon_text = coupon_match.group(0)
 
                 except:
                     continue
 
             context.close()
-            return mejor_p, mejor_l, cupon_encontrado
+            return best_price, best_link, coupon_text
             
     except Exception as e:
-        print(f"❌ Error: {e}")
+        print(f"❌ Search function failed: {e}")
         return float('inf'), "", ""
 
-# --- MOTOR ---
+# --- MAIN LOOP ---
 if __name__ == "__main__":
-    precio_record = float('inf')
+    print("--- System Ready. Starting watch loop ---")
+    price_record = float('inf')
+
     while True:
-        actual_precio, actual_link, actual_cupon = buscar_en_aliexpress()
+        current_price, current_link, current_coupon = search_aliexpress()
         
-        if actual_precio < precio_record and actual_precio != float('inf'):
-            print(f"🎯 ¡OFERTA! {actual_precio} CZK")
-            mensaje = (
-                f"✅ ¡OFERTA ENCONTRADA!\n"
-                f"📦 {PRODUCTO_A_BUSCAR}\n"
-                f"💰 Precio: {actual_precio} CZK\n"
-                f"🎟️ Cupón: {actual_cupon}\n"
-                f"🔗 {actual_link}"
+        if current_price < price_record and current_price != float('inf'):
+            print(f"🎯 NEW RECORD! {current_price} CZK")
+            
+            alert_msg = (
+                f"✅ PRICE DROP ALERT!\n"
+                f"📦 {PRODUCT_TO_SEARCH}\n"
+                f"💰 Price: {current_price} CZK\n"
+                f"🎟️ Coupon: {current_coupon}\n"
+                f"🔗 {current_link}"
             )
-            enviar_telegram(mensaje)
-            precio_record = actual_precio
-        
-        time.sleep(INTERVALO_REVISION)
+            
+            send_telegram_msg(alert_msg)
+            price_record = current_price
+        else:
+            print(f"No updates. Best price remains: {price_record} CZK")
+
+        print(f"Waiting {CHECK_INTERVAL} seconds for next check...")
+        time.sleep(CHECK_INTERVAL)
