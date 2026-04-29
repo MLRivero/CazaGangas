@@ -1,14 +1,13 @@
-# AliExpress Price Watcher (CZK) - CLI Version
+# AliExpress Price Watcher (CZK) - Consultant Version
 
 A professional Python-based bot that monitors specific products on AliExpress. It filters out "fake" low prices (like accessories) and notifies you via Telegram when a real price drop is detected in Czech Koruna (CZK).
 
 ## Features
-- CLI Support: Run multiple instances for different products without changing the code.
-- Dynamic Thresholds: Set a target price or let the bot discover the current market record (Infinity default).
-- Session Persistence: Saves your login status so you see your actual member prices.
-- Smart Filtering: Only alerts if the product title matches your keywords.
-- Coupon Detection: Scans for banner discount text and includes it in the alert.
-- Telegram Integration: Instant alerts with direct links.
+- Smart Persistent Memory: Saves the best price to price_history.json so the record survives bot restarts.
+- Auto-Correction (Strike System): If a record-low deal expires, the bot detects the higher market price and "invalidates" the old record after a configurable number of consecutive checks.
+- Daily Market Summaries: Sends a 24-hour report to Telegram showing the lowest price seen that day vs. the all-time record.
+- Net Price Calculation: Automatically calculates the final price if a "CZK OFF" or "% OFF" coupon is detected on the product page.
+- Second-Look Verification: Only enters the product page when a potential record is found to scrape hidden pink banner coupons.
 
 ## Setup
 
@@ -25,28 +24,32 @@ A professional Python-based bot that monitors specific products on AliExpress. I
    TELEGRAM_TOKEN=your_telegram_bot_token
    CHAT_ID=your_telegram_chat_id
 
-## Usage
+## Usage Examples
 
-You can now configure the bot entirely from the command line:
+### Basic Tracking (30-minute intervals)
+python cazagangas.py --product "Lenovo Y700 Snapdragon" --interval 1800
 
-### Basic usage (Alerts on first find)
-python cazagangas.py --product "Xiaomi 13 Ultra"
+### High-Frequency Tracking with 12h Auto-Reset
+If you check every 30 minutes, 24 strikes equals 12 hours of higher prices before the record resets.
+python cazagangas.py --product "Lenovo Y700" --interval 1800 --max-strikes 24 --filter-welcome
 
-### Target price (Stay quiet until price drops)
-python cazagangas.py --product "Lenovo Y700" --target 7500
-
-### Advanced configuration
-python cazagangas.py --product "iPhone 15" --min 15000 --interval 1800 --filter-welcome
+### Aggressive Target Hunting
+python cazagangas.py --product "iPhone 15" --target 15000 --min 10000
 
 ## Available Arguments
 
 | Argument | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | --product | string | "Lenovo Y700..." | The name of the item to search. |
-| --target | float | None | If set, the bot only alerts if price < target. |
+| --target | float | None | Manual target. Overrides the history file if set. |
 | --min | float | 4000 | Minimum price to ignore junk (cases/cables). |
 | --interval | int | 3600 | Check interval in seconds (default 1 hour). |
+| --max-strikes | int | 24 | Number of "higher price" checks before the record resets. |
 | --filter-welcome | flag | False | Add this flag to ignore New Shopper/Welcome Deals. |
 
+## Data Files
+- price_history.json: Stores the best price, strike count, and last update time for each product.
+- user_data/: Stores your browser session (cookies) to maintain your login status.
+
 ## Security Note
-The user_data/ folder and .env file are excluded via .gitignore to protect your AliExpress session cookies and Telegram credentials. Never share these files publicly.
+The user_data/, price_history.json, and .env files are excluded via .gitignore to protect your session and credentials. Never share these files publicly.
