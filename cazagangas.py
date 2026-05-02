@@ -6,6 +6,7 @@ import os
 import argparse
 import json
 from datetime import datetime, timedelta
+import logging
 import threading
 from dotenv import load_dotenv
 from playwright.sync_api import sync_playwright
@@ -23,18 +24,23 @@ def get_arguments():
     parser.add_argument("--interval", type=int, default=1800, help="Check interval in seconds (default 30m)")
     parser.add_argument("--filter-welcome", action="store_true", help="Include to ignore New User deals")
     parser.add_argument("--max-strikes", type=int, default=24, help="Consecutive checks before record reset")
+    parser.add_argument("--log-path", type=str, default="tracker.log", help="Path to save the log file")
     return parser.parse_args()
 
 def send_telegram_msg(token, chat_id, message):
     url = f"https://api.telegram.org/bot{token}/sendMessage"
+    # For logging, create a clean, single-line, emoji-free version of the message.
+    log_message_preview = " ".join(re.sub(r'[^\x20-\x7E]', ' ', message).split())
+
     try:
         response = requests.post(url, json={"chat_id": chat_id, "text": message}, timeout=10)
-        if response.json().get("ok"):
-            print(f"--- Telegram: Notification sent! Message: '{message[:50]}...' ---")
+        response_data = response.json()
+        if response_data.get("ok"):
+            logging.info(f"Telegram notification sent. Message: '{log_message_preview[:70]}...'")
         else:
-            print(f"--- Telegram Error: {response.json().get('description')}. Message: '{message[:50]}...' ---")
+            logging.error(f"Telegram Error: {response_data.get('description')}. Message: '{log_message_preview[:70]}...'")
     except Exception as e:
-        print(f"--- Telegram Connection Error: {e}. Message: '{message[:50]}...' ---")
+        logging.error(f"Telegram Connection Error: {e}. Message: '{log_message_preview[:70]}...'")
 
 # --- PERSISTENCE LOGIC ---
 def load_history(product_name):
@@ -65,7 +71,7 @@ def save_history(product_name, price, strikes=0):
 
 # --- WEB SCRAPING ---
 def verify_product_page(browser_context, link):
-    print(f"🕵️ Deep-scanning product page for hidden coupons...")
+    logging.info("Deep-scanning product page for hidden coupons...")
     coupon_detail = "No coupons"
     try:
         page = browser_context.new_page()
@@ -78,7 +84,7 @@ def verify_product_page(browser_context, link):
         page.close()
         return coupon_detail
     except Exception as e:
-        print(f"⚠️ Error verifying product page: {e}")
+        logging.warning(f"Error verifying product page: {e}")
         return "No coupons"
 
 def search_aliexpress(product, min_price, filter_welcome, browser_context):
@@ -89,9 +95,11 @@ def search_aliexpress(product, min_price, filter_welcome, browser_context):
         page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
 
         url = f"https://www.aliexpress.com/wholesale?SearchText={product.replace(' ', '+')}&gl=CZ&cur=CZK"
-        page.goto(url)
+        page.goto(url, wait_until="domcontentloaded", timeout=60000)
         
-        time.sleep(10)
+        logging.info("Waiting for search results to load...")
+        page.wait_for_selector('div[class*="item"], div[class*="product"], div[class*="search-card"]', timeout=45000)
+
         for _ in range(3):
             page.mouse.wheel(0, 800)
             time.sleep(1)
@@ -125,7 +133,7 @@ def search_aliexpress(product, min_price, filter_welcome, browser_context):
         page.close() # Close the page after use
         return best_p, best_l, best_c
     except Exception as e:
-        print(f"❌ Search Error: {e}")
+        logging.error(f"Search Error: {e}")
         return float('inf'), "", ""
 
 # --- SHARED STATE FOR THREADS ---
@@ -166,13 +174,22 @@ class DailyReportThread(threading.Thread):
                     self.shared_state.daily_best_price = float('inf')
                     now = datetime.now()
                     self.shared_state.next_report_time = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
-                    print(f"--- Daily report sent. Next one scheduled for: {self.shared_state.next_report_time.strftime('%Y-%m-%d %H:%M:%S')} ---")
+                    logging.info(f"Daily report sent. Next one scheduled for: {self.shared_state.next_report_time.strftime('%Y-%m-%d %H:%M:%S')}")
 
     def stop(self):
         self.running = False
 
 # --- MAIN LOOP ---
 if __name__ == "__main__":
+    # Configure logging to file and console
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        handlers=[
+            logging.FileHandler(args.log_path, encoding='utf-8'),
+            logging.StreamHandler()
+        ]
+    )
     args = get_arguments()
     token, chat_id = os.getenv("TELEGRAM_TOKEN"), os.getenv("CHAT_ID")
     
@@ -184,8 +201,8 @@ if __name__ == "__main__":
     
     # Calculate initial next_report_time
     now = datetime.now()
-    target_midnight_today = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    initial_next_report_time = target_midnight_today if now < target_midnight_today else target_midnight_today + timedelta(days=1)
+    # Schedule the first report for the next midnight.
+    initial_next_report_time = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     shared_state = SharedTrackerState(
         price_record=initial_price_record,
         strikes=initial_strikes,
@@ -198,81 +215,102 @@ if __name__ == "__main__":
     daily_report_thread = DailyReportThread(token, chat_id, args.product, args.max_strikes, shared_state, state_lock)
     daily_report_thread.start()
 
-    print(f"--- Smart Tracker Started ---")
-    print(f"Product: {args.product}")
-    print(f"Target/Record: {shared_state.price_record} CZK | Max Strikes: {args.max_strikes}")
-    print(f"Interval: {args.interval} seconds | Filter Welcome Deals: {'ON' if args.filter_welcome else 'OFF'}")
-    print(f"Next Daily Summary scheduled for: {shared_state.next_report_time.strftime('%Y-%m-%d %H:%M:%S')}")
+    logging.info("--- Smart Tracker Started ---")
+    logging.info(f"Product: {args.product}")
+    logging.info(f"Target/Record: {shared_state.price_record} CZK | Max Strikes: {args.max_strikes}")
+    logging.info(f"Interval: {args.interval} seconds | Filter Welcome Deals: {'ON' if args.filter_welcome else 'OFF'}")
+    logging.info(f"Next Daily Summary scheduled for: {shared_state.next_report_time.strftime('%Y-%m-%d %H:%M:%S')}")
 
     p = None
     context = None
     try:
+        logging.info("Starting Playwright engine...")
         p = sync_playwright().start()
-        context = p.chromium.launch_persistent_context('./user_data', headless=True)
 
+        # This outer loop will periodically restart the browser context to prevent memory leaks.
         while True:
+            context = None
             try:
-                curr_p, curr_l, curr_c = search_aliexpress(args.product, args.min, args.filter_welcome, context)
+                logging.info("Launching new browser session...")
+                context = p.chromium.launch_persistent_context('./user_data', headless=True)
+                
+                # Run for a limited number of cycles (e.g., 4 hours) before refreshing the browser context.
+                session_cycles = max(1, (4 * 3600) // args.interval)
+                logging.info(f"Session will run for {session_cycles} cycles before refreshing.")
 
-                with state_lock:
-                    if curr_p < shared_state.daily_best_price:
-                        shared_state.daily_best_price = curr_p
+                for i in range(session_cycles):
+                    logging.info(f"--- Cycle {i+1}/{session_cycles} of current session ---")
+                    try:
+                        curr_p, curr_l, curr_c = search_aliexpress(args.product, args.min, args.filter_welcome, context)
 
-                    # A. Better price found
-                    if curr_p < shared_state.price_record and curr_p != float('inf'):
-                        deep_c = verify_product_page(context, curr_l)
-                        final_c = deep_c if "No coupons" not in deep_c else curr_c
-                        
-                        # Net Price Calculation
-                        net_p = curr_p
-                        czk_m = re.search(r'CZK\s*([\d,.]+)\s*off', final_c, re.IGNORECASE)
-                        if czk_m: net_p = curr_p - float(czk_m.group(1).replace(',', ''))
-        
-                        msg = f"✅ NEW PRICE RECORD!\n📦 {args.product}\n💰 List: {curr_p} CZK\n🔥 NET: {net_p:.2f} CZK\n"
-                        if not args.filter_welcome: msg += "🛍️ (Includes Welcome Deals)\n"
-                        msg += f"🎟️ Coupon: {final_c}\n🔗 {curr_l}"
-                        
-                        send_telegram_msg(token, chat_id, msg)
-                        shared_state.price_record, shared_state.strikes = curr_p, 0
-                        save_history(args.product, shared_state.price_record, shared_state.strikes)
-                        
-                    # B. Higher price found (Market shifted up)
-                    elif curr_p > shared_state.price_record and curr_p != float('inf'):
-                        shared_state.strikes += 1
-                        print(f"📊 Market Report: {curr_p} CZK (Strike {shared_state.strikes}/{args.max_strikes})")
+                        with state_lock:
+                            if curr_p < shared_state.daily_best_price:
+                                shared_state.daily_best_price = curr_p
 
-                        if shared_state.strikes >= args.max_strikes:
-                            reset_msg = f"🔄 Record Invalidated. Old record ({shared_state.price_record} CZK) is dead. New baseline: {curr_p} CZK."
-                            send_telegram_msg(token, chat_id, reset_msg)
-                            shared_state.price_record, shared_state.strikes = curr_p, 0
+                            # A. Better price found
+                            if curr_p < shared_state.price_record and curr_p != float('inf'):
+                                deep_c = verify_product_page(context, curr_l)
+                                final_c = deep_c if "No coupons" not in deep_c else curr_c
+                                
+                                net_p = curr_p
+                                czk_m = re.search(r'CZK\s*([\d,.]+)\s*off', final_c, re.IGNORECASE)
+                                if czk_m: net_p = curr_p - float(czk_m.group(1).replace(',', ''))
+                
+                                msg = f"✅ NEW PRICE RECORD!\n📦 {args.product}\n💰 List: {curr_p} CZK\n🔥 NET: {net_p:.2f} CZK\n"
+                                if not args.filter_welcome: msg += "🛍️ (Includes Welcome Deals)\n"
+                                msg += f"🎟️ Coupon: {final_c}\n🔗 {curr_l}"
+                                
+                                send_telegram_msg(token, chat_id, msg)
+                                shared_state.price_record, shared_state.strikes = curr_p, 0
+                                save_history(args.product, shared_state.price_record, shared_state.strikes)
+                                
+                            # B. Higher price found
+                            elif curr_p > shared_state.price_record and curr_p != float('inf'):
+                                shared_state.strikes += 1
+                                logging.info(f"Market Report: {curr_p} CZK (Strike {shared_state.strikes}/{args.max_strikes})")
 
-                        save_history(args.product, shared_state.price_record, shared_state.strikes)
+                                if shared_state.strikes >= args.max_strikes:
+                                    reset_msg = f"🔄 Record Invalidated. Old record ({shared_state.price_record} CZK) is dead. New baseline: {curr_p} CZK."
+                                    send_telegram_msg(token, chat_id, reset_msg)
+                                    shared_state.price_record, shared_state.strikes = curr_p, 0
+                                save_history(args.product, shared_state.price_record, shared_state.strikes)
+                            
+                            # C. Price is stable or not found
+                            else:
+                                shared_state.strikes = 0
+                                save_history(args.product, shared_state.price_record, shared_state.strikes)
+                                if curr_p != float('inf'):
+                                    logging.info(f"Market Report: Price stable at {curr_p} CZK.")
+                                else:
+                                    logging.info("Market Report: Product not found in this check.")
+                    except Exception as e:
+                        logging.error(f"An error occurred during the scraping cycle: {e}")
                     
-                    # C. Price is stable
-                    else:
-                        shared_state.strikes = 0
-                        save_history(args.product, shared_state.price_record, shared_state.strikes)
-                        print(f"📊 Market Report: Price stable at {curr_p} CZK.")
+                    logging.info(f"Waiting for {args.interval} seconds before next check...")
+                    time.sleep(args.interval)
             except Exception as e:
-                print(f"❌ Main loop encountered an error: {e}")
-            
-            time.sleep(args.interval)
+                logging.critical(f"A critical error occurred in the browser session: {e}. Restarting session in 1 minute...")
+                time.sleep(60)
+            finally:
+                if context:
+                    logging.info("Closing browser session to release memory.")
+                    try:
+                        context.close()
+                    except Exception as e:
+                        logging.warning(f"Ignoring error during context close (likely shutdown): {e}")
+
     except KeyboardInterrupt:
-        print("\n--- Shutdown signal (CTRL+C) received. Cleaning up... ---")
+        logging.info("--- Shutdown signal (CTRL+C) received. Cleaning up... ---")
     finally:
-        # Ensure Playwright resources are closed
-        if context:
-            try:
-                context.close()
-            except Exception as e:
-                if "Connection closed" not in str(e):
-                    print(f"Error closing Playwright context: {e}")
+        # Ensure Playwright engine is stopped
         if p:
-            try: p.stop()
-            except Exception as e: print(f"Error stopping Playwright: {e}")
+            try: 
+                logging.info("Stopping Playwright engine...")
+                p.stop()
+            except Exception as e: logging.error(f"Error stopping Playwright: {e}")
 
         # Ensure the daily report thread is stopped gracefully
-        print("--- Stopping daily report thread... ---")
+        logging.info("Stopping daily report thread...")
         daily_report_thread.stop()
         daily_report_thread.join()
-        print("--- Tracker has been shut down. ---")
+        logging.info("--- Tracker has been shut down. ---")

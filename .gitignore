@@ -2,4 +2,5 @@ user_data/
 __pycache__/
 *.pyc
 .env
-price_history.json
+*.json
+*.log
