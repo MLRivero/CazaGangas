@@ -181,6 +181,7 @@ class DailyReportThread(threading.Thread):
 
 # --- MAIN LOOP ---
 if __name__ == "__main__":
+    args = get_arguments()
     # Configure logging to file and console
     logging.basicConfig(
         level=logging.INFO,
@@ -190,7 +191,6 @@ if __name__ == "__main__":
             logging.StreamHandler()
         ]
     )
-    args = get_arguments()
     token, chat_id = os.getenv("TELEGRAM_TOKEN"), os.getenv("CHAT_ID")
     
     history = load_history(args.product)
